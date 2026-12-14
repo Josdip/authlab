@@ -1,3 +1,11 @@
+from fastapi import Request, Response
+
+from app.sessions import (
+	COOKIE_NAME,
+	create_session,
+	get_session,
+	revoke_session
+)
 from fastapi import FastAPI, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -88,6 +96,7 @@ def register(
 @app.post("/login")
 def login(
     request: LoginRequest,
+    response: Response,
     db: Session = Depends(get_db)
 ):
     user = db.scalar(
@@ -110,7 +119,81 @@ def login(
             detail="Invalid username or password"
         )
 
+    token = create_session(
+        db,
+        user.id,
+        auth_method="password"
+    )
+
+    response.set_cookie(
+        key=COOKIE_NAME,
+        value=token,
+        httponly=True,
+        secure=False,
+        samesite="strict",
+        max_age=1800,
+        path="/"
+    )
+
     return {
-        "message": "Password verified successfully",
-        "username": user.username
+        "message": "Login successful",
+        "username": user.username,
+        "auth_method": "password"
+    }
+
+@app.get("/me")
+def current_user(
+    request: Request,
+    db: Session = Depends(get_db)
+):
+    token = request.cookies.get(COOKIE_NAME)
+
+    if not token:
+        raise HTTPException(
+            status_code=401,
+            detail="Authentication required"
+        )
+
+    session = get_session(db, token)
+
+    if not session:
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid or expired session"
+        )
+
+    user = db.get(User, session.user_id)
+
+    if not user:
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid session"
+        )
+
+    return {
+        "username": user.username,
+        "auth_method": session.auth_method,
+        "session_expires": session.expires_at
+    }
+
+@app.post("/logout")
+def logout(
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db)
+):
+    token = request.cookies.get(COOKIE_NAME)
+
+    if token:
+        revoke_session(db, token)
+
+    response.delete_cookie(
+        key=COOKIE_NAME,
+        path="/",
+        httponly=True,
+        samesite="strict"
+    )
+
+    return {
+        "message": "Logged out successfully"
     }

@@ -1,3 +1,4 @@
+from sqlalchemy import ForeignKey
 from datetime import datetime, timezone
 
 from sqlalchemy import String, Integer, DateTime
@@ -24,4 +25,34 @@ class User(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc)
+    )
+
+class AuthSession(Base):
+    __tablename__ = "auth_sessions"
+
+    id: Mapped[int] = mapped_column(
+        Integer, primary_key=True
+    )
+
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id"), index=True
+    )
+
+    token_hash: Mapped[str] = mapped_column(
+        String(64), unique=True, index=True
+    )
+
+    auth_method: Mapped[str] = mapped_column(
+        String(30)
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime,
+        default=lambda: datetime.now(
+            timezone.utc
+        ).replace(tzinfo=None)
+    )
+
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime
     )
