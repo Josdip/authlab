@@ -1,46 +1,50 @@
 from datetime import timezone
 
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from app.auth import (
-    LoginRequest, PasswordProof, verify_account, account_session, failure_budget, invalidate_sessions, issue_challenge,
-    read_challenge, sign_in, write_db,
-)
-from app.config import ORIGIN, SECURE_COOKIE
-from app.totp import (
-    decrypt_secret, encrypt_secret, generate_provisioning_uri,
-    generate_qr_code, generate_secret, verify_totp,
-)
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from fastapi import Request, Response
-
-from app.sessions import (
-	COOKIE_NAME,
-	utc_now,
-	revoke_session
-)
-from fastapi import FastAPI, Depends, HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.auth import (
+    LoginRequest, PasswordProof, account_session, audit, failure_budget,
+    invalidate_sessions, issue_challenge, read_challenge, sign_in, verify_account,
+    write_db,
+)
+from app.config import ORIGIN, SECURE_COOKIE
 from app.database import Base, engine, get_db
 from app.models import TotpCredential, User
+from app.passkeys import has_passkey, router as passkey_router, start_assertion
+from app.recovery import router as recovery_router
 from app.security import hash_password
+from app.sessions import COOKIE_NAME, revoke_session, utc_now
+from app.totp import (
+    decrypt_secret, encrypt_secret, generate_provisioning_uri, generate_qr_code,
+    generate_secret, verify_totp,
+)
 
 Base.metadata.create_all(bind=engine)
 
 app = FastAPI(
     title="AuthLab",
     description="Phishing-Resistant Authentication Lab",
-    version="0.3.0"
+    version="0.4.0"
 )
+
+app.include_router(passkey_router)
+app.include_router(recovery_router)
+
 
 @app.middleware("http")
 async def security_headers(request: Request, call_next):
-    if request.method == "POST" and request.headers.get("origin") not in (None, ORIGIN):
+    origin = request.headers.get("origin")
+    site = request.headers.get("sec-fetch-site")
+    if request.method == "POST" and (
+        origin not in (None, ORIGIN) or site not in (None, "same-origin")
+    ):
         response = JSONResponse({"detail": "Origin rejected"}, status_code=403)
     else:
         response = await call_next(request)
@@ -49,6 +53,9 @@ async def security_headers(request: Request, call_next):
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "no-referrer"
     response.headers["Cache-Control"] = "no-store"
+
+    if SECURE_COOKIE:
+        response.headers["Strict-Transport-Security"] = "max-age=31536000"
 
     if request.url.path == "/":
         response.headers["Content-Security-Policy"] = (
@@ -65,6 +72,7 @@ async def security_headers(request: Request, call_next):
 
     return response
 
+
 @app.exception_handler(RequestValidationError)
 async def invalid_input(request, exc):
     return JSONResponse({"detail": "Invalid input"}, status_code=422)
@@ -79,6 +87,7 @@ app.mount(
 templates = Jinja2Templates(
     directory="templates"
 )
+
 
 class RegisterRequest(BaseModel):
     username: str = Field(
@@ -145,6 +154,8 @@ class TotpLogin(TotpCode):
 @app.post("/login")
 def login(request: LoginRequest, response: Response, db: Session = Depends(write_db)):
     user = verify_account(db, request.username, request.password)
+    if has_passkey(db, user.id):
+        return {"mfa_required": "passkey", **start_assertion(db, user.id)}
     credential = db.get(TotpCredential, user.id)
     if credential and credential.enabled:
         challenge = issue_challenge(db, user.id)
@@ -167,9 +178,12 @@ def check_totp(credential: TotpCredential, code: str):
 @app.post("/login/totp")
 def finish_totp(payload: TotpLogin, response: Response, db: Session = Depends(write_db)):
     challenge = read_challenge(db, payload.challenge)
+    if has_passkey(db, challenge.user_id):
+        raise HTTPException(401, "Passkey verification required")
     budget = failure_budget(db, f"totp:{challenge.user_id}", 10)
     credential = db.get(TotpCredential, challenge.user_id)
     if not credential or not credential.enabled or not check_totp(credential, payload.code):
+        audit(db, challenge.user_id, "totp.failed")
         challenge.attempts += 1
         budget.failures += 1
         db.commit()
@@ -181,7 +195,9 @@ def finish_totp(payload: TotpLogin, response: Response, db: Session = Depends(wr
 
 @app.post("/account/totp/start")
 def start_totp(payload: PasswordProof, request: Request, db: Session = Depends(write_db)):
-    _, user = account_session(request, db)
+    session, user = account_session(request, db)
+    if session.auth_method in {"passkey", "recovery"}:
+        raise HTTPException(403, "This account uses passkey authentication")
     verify_account(db, user.username, payload.password)
     credential = db.get(TotpCredential, user.id)
     if credential and credential.enabled:
@@ -201,7 +217,9 @@ def start_totp(payload: PasswordProof, request: Request, db: Session = Depends(w
 def confirm_totp(
     payload: TotpCode, request: Request, response: Response, db: Session = Depends(write_db),
 ):
-    _, user = account_session(request, db)
+    session, user = account_session(request, db)
+    if session.auth_method in {"passkey", "recovery"}:
+        raise HTTPException(403, "This account uses passkey authentication")
     credential = db.get(TotpCredential, user.id)
     if not credential or credential.enabled:
         raise HTTPException(409, "No pending authenticator app enrollment")
@@ -210,6 +228,7 @@ def confirm_totp(
         budget.failures += 1
         db.commit()
         raise HTTPException(401, "Invalid code")
+    audit(db, user.id, "totp.enrolled")
     credential.enabled = True
     invalidate_sessions(db, user.id)
     return sign_in(db, response, user, "totp")
@@ -224,6 +243,7 @@ def current_user(request: Request, db: Session = Depends(get_db)):
         "auth_method": session.auth_method,
         "session_expires": session.expires_at,
         "totp_enabled": bool(totp and totp.enabled),
+        "passkey_enabled": has_passkey(db, user.id),
     }
 
 

@@ -42,3 +42,11 @@ def test_cross_origin_post_and_validation_redaction(client):
     response = client.post("/register", json={**ACCOUNT, "password": "secret123"})
     assert response.status_code == 422
     assert "secret123" not in response.text
+
+
+def test_password_rate_limit(client):
+    assert client.post("/register", json=ACCOUNT).status_code == 201
+    wrong = {**ACCOUNT, "password": "incorrect"}
+    for _ in range(10):
+        assert client.post("/login", json=wrong).status_code == 401
+    assert client.post("/login", json=ACCOUNT).status_code == 429

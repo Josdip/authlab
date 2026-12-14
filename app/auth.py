@@ -8,9 +8,9 @@ from sqlalchemy.orm import Session
 
 from app.config import SECURE_COOKIE
 from app.database import get_db
-from app.models import AuthSession, FailureBudget, MfaChallenge, User
+from app.models import AuditEvent, AuthSession, FailureBudget, MfaChallenge, PasskeyChallenge, User
 from app.security import hash_password, verify_password
-from app.sessions import COOKIE_NAME, create_session, get_session, hash_token, utc_now
+from app.sessions import COOKIE_NAME, SESSION_DURATION, create_session, get_session, hash_token, utc_now
 
 
 def write_db(db: Session = Depends(get_db)):
@@ -26,12 +26,18 @@ def account_session(request: Request, db: Session):
     return session, db.get(User, session.user_id)
 
 
+def audit(db: Session, user_id: int, event: str):
+    db.add(AuditEvent(user_id=user_id, event=event, occurred_at=utc_now()))
+
+
 def sign_in(db: Session, response: Response, user: User, method: str):
-    token = create_session(db, user.id, method)
+    audit(db, user.id, f"signin.{method}")
+    duration = timedelta(minutes=10) if method == "recovery" else SESSION_DURATION
+    token = create_session(db, user.id, method, duration)
     username = user.username
     db.commit()
     response.set_cookie(
-        COOKIE_NAME, token, max_age=1800, httponly=True,
+        COOKIE_NAME, token, max_age=int(duration.total_seconds()), httponly=True,
         secure=SECURE_COOKIE, samesite="strict",
     )
     return {"username": username, "auth_method": method}
@@ -40,6 +46,7 @@ def sign_in(db: Session, response: Response, user: User, method: str):
 def invalidate_sessions(db: Session, user_id: int):
     db.execute(delete(AuthSession).where(AuthSession.user_id == user_id))
     db.execute(delete(MfaChallenge).where(MfaChallenge.user_id == user_id))
+    db.execute(delete(PasskeyChallenge).where(PasskeyChallenge.user_id == user_id))
 
 
 def failure_budget(db: Session, scope: str, limit: int):
@@ -55,7 +62,9 @@ def failure_budget(db: Session, scope: str, limit: int):
 
 
 def issue_challenge(db: Session, user_id: int):
-    db.execute(delete(MfaChallenge).where(MfaChallenge.expires_at <= utc_now()))
+    db.execute(delete(MfaChallenge).where(
+        (MfaChallenge.expires_at <= utc_now()) | (MfaChallenge.user_id == user_id),
+    ))
     token = secrets.token_urlsafe(32)
     db.add(MfaChallenge(
         user_id=user_id, token_hash=hash_token(token),
@@ -100,6 +109,8 @@ def verify_account(db: Session, username: str, password: str):
     valid = verify_password(password, user.password_hash if user else DUMMY_HASH)
     if not user or not valid:
         budget.failures += 1
+        if user:
+            audit(db, user.id, "password.failed")
         db.commit()
         raise HTTPException(401, "Invalid username or password")
     return user
