@@ -50,3 +50,18 @@ def test_password_rate_limit(client):
     for _ in range(10):
         assert client.post("/login", json=wrong).status_code == 401
     assert client.post("/login", json=ACCOUNT).status_code == 429
+
+
+def test_existing_browser_entry_points(client):
+    homepage = client.get("/")
+    assert homepage.status_code == 200
+    assert "/static/app.js" in homepage.text
+    assert "frame-ancestors 'none'" in homepage.headers["content-security-policy"]
+    assert client.get("/static/app.js").status_code == 200
+    assert client.get("/health").json() == {"status": "healthy"}
+    assert client.get("/docs").status_code == 200
+    register_and_login(client)
+    assert client.post("/register", json=ACCOUNT).status_code == 409
+    assert client.get("/me").headers["cache-control"] == "no-store"
+    assert client.post("/logout").status_code == 200
+    assert client.get("/me").status_code == 401
