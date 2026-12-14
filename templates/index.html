@@ -1,0 +1,115 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport"
+          content="width=device-width, initial-scale=1.0">
+    <title>AuthLab</title>
+    <link rel="stylesheet" href="/static/style.css">
+    <script src="/static/app.js" defer></script>
+</head>
+<body>
+
+<header>
+    <div class="brand">AuthLab</div>
+    <span class="version">v0.3.0</span>
+</header>
+
+<main>
+    <section class="intro">
+        <h1>Welcome to AuthLab</h1>
+        <p>Phishing-Resistant Authentication Lab</p>
+    </section>
+
+    <section id="auth-panel" class="card">
+
+        <div class="tabs">
+            <button id="login-tab" class="active"
+                    type="button">Sign in</button>
+            <button id="register-tab"
+                    type="button">Register</button>
+        </div>
+
+        <form id="auth-form">
+            <label for="username">Username</label>
+            <input id="username"
+                   autocomplete="username"
+                   maxlength="50"
+                   required>
+
+            <label for="password">Password</label>
+            <input id="password"
+                   type="password"
+                   autocomplete="current-password"
+                   maxlength="128"
+                   required>
+
+            <button id="submit-button"
+                    class="primary"
+                    type="submit">Sign in</button>
+        </form>
+
+        <p id="message" role="status"></p>
+
+        <div class="methods">
+            <h3>Authentication methods</h3>
+
+            <div class="method">
+                Password
+                <span class="available">Available</span>
+            </div>
+
+            <div class="method">
+                Authenticator app
+                <span>Coming soon</span>
+            </div>
+
+            <div class="method">
+                WebAuthn passkey
+                <span>Coming soon</span>
+            </div>
+        </div>
+    </section>
+
+    <section id="dashboard" class="card" hidden>
+        <h2>Account dashboard</h2>
+
+        <div class="status">
+            Authenticated session active
+        </div>
+
+        <div class="detail">
+            <span>Username</span>
+            <strong id="current-username"></strong>
+        </div>
+
+        <div class="detail">
+            <span>Authentication method</span>
+            <strong id="current-method"></strong>
+        </div>
+
+        <div class="detail">
+            <span>Session expires (UTC)</span>
+            <strong id="session-expiry"></strong>
+        </div>
+
+        <div class="warning">
+            Password-only authentication is not
+            phishing-resistant.
+        </div>
+
+        <button id="logout-button"
+                class="primary"
+                type="button">Sign out</button>
+
+        <p id="dashboard-message" role="status"></p>
+    </section>
+
+    <footer>
+        Local security research environment
+    </footer>
+</main>
+
+</body>
+</html>

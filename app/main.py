@@ -1,3 +1,5 @@
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
 from fastapi import Request, Response
 
 from app.sessions import (
@@ -21,7 +23,40 @@ Base.metadata.create_all(bind=engine)
 app = FastAPI(
     title="AuthLab",
     description="Phishing-Resistant Authentication Lab",
-    version="0.2.0"
+    version="0.3.0"
+)
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    response = await call_next(request)
+
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["Cache-Control"] = "no-store"
+
+    if request.url.path == "/":
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; "
+            "script-src 'self'; "
+            "style-src 'self'; "
+            "connect-src 'self'; "
+            "object-src 'none'; "
+            "base-uri 'none'; "
+            "form-action 'self'; "
+            "frame-ancestors 'none'"
+        )
+
+    return response
+
+app.mount(
+    "/static",
+    StaticFiles(directory="static"),
+    name="static"
+)
+
+templates = Jinja2Templates(
+    directory="templates"
 )
 
 DUMMY_HASH = hash_password("dummy-password-not-an-account")
@@ -51,12 +86,11 @@ class LoginRequest(BaseModel):
 
 
 @app.get("/")
-def home():
-    return {
-        "application": "AuthLab",
-        "status": "running",
-        "version": "0.2.0"
-    }
+def home(request: Request):
+    return templates.TemplateResponse(
+        request=request,
+        name="index.html"
+    )
 
 
 @app.get("/health")
