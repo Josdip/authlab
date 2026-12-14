@@ -28,7 +28,8 @@ def hash_token(token: str) -> str:
 def create_session(
     db: Session,
     user_id: int,
-    auth_method: str
+    auth_method: str,
+    duration: timedelta = SESSION_DURATION,
 ) -> str:
 
     token = secrets.token_urlsafe(32)
@@ -37,11 +38,10 @@ def create_session(
         user_id=user_id,
         token_hash=hash_token(token),
         auth_method=auth_method,
-        expires_at=utc_now() + SESSION_DURATION
+        expires_at=utc_now() + duration
     )
 
     db.add(session)
-    db.commit()
 
     return token
 

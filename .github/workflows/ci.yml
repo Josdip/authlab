@@ -1,0 +1,41 @@
+name: AuthLab CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: authlab-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6.0.3
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6.3.0
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install and validate pinned dependencies
+        run: |
+          python -m pip install -r requirements.txt
+          python -m pip check
+      - name: Test authentication and recovery
+        run: python -m pytest -q -W error
+      - name: Check browser JavaScript syntax
+        run: node --check static/app.js
+      - name: Check tracked files for local secrets and databases
+        run: |
+          forbidden="$(git ls-files -- ':(glob)**/data/**' ':(glob)**/*.key' ':(glob)**/*.pem' ':(glob)**/*.db*' ':(glob)**/*.sqlite*' ':(glob)**/.env*' ':(exclude,glob)**/.env.example')"
+          if [ -n "$forbidden" ]; then
+            printf '%s\n' "$forbidden"
+            exit 1
+          fi

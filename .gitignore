@@ -10,3 +10,7 @@ data/
 .pytest_cache/
 *.pem
 *.key
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3-*

@@ -13,7 +13,7 @@
 
 <header>
     <div class="brand">AuthLab</div>
-    <span class="version">v0.3.0</span>
+    <span class="version">v0.4.0</span>
 </header>
 
 <main>
@@ -29,6 +29,7 @@
                     type="button">Sign in</button>
             <button id="register-tab"
                     type="button">Register</button>
+            <button id="recovery-tab" type="button">Recover</button>
         </div>
 
         <form id="auth-form">
@@ -45,11 +46,21 @@
                    maxlength="128"
                    required>
 
+            <div id="recovery-input" hidden>
+                <label for="recovery-code">One-time recovery code</label>
+                <input id="recovery-code" autocomplete="off" maxlength="64">
+            </div>
             <button id="submit-button"
                     class="primary"
                     type="submit">Sign in</button>
         </form>
 
+        <form id="totp-login" hidden>
+            <label for="login-code">Authenticator code</label>
+            <input id="login-code" inputmode="numeric" autocomplete="one-time-code"
+                   pattern="[0-9]{6}" required>
+            <button type="submit">Verify code</button>
+        </form>
         <p id="message" role="status"></p>
 
         <div class="methods">
@@ -62,12 +73,12 @@
 
             <div class="method">
                 Authenticator app
-                <span>Coming soon</span>
+                <span class="available">Available</span>
             </div>
 
             <div class="method">
                 WebAuthn passkey
-                <span>Coming soon</span>
+                <span class="available">Available</span>
             </div>
         </div>
     </section>
@@ -94,11 +105,41 @@
             <strong id="session-expiry"></strong>
         </div>
 
-        <div class="warning">
-            Password-only authentication is not
-            phishing-resistant.
-        </div>
+        <p id="factor-status"></p>
+        <form id="totp-start">
+            <label for="setup-password">Confirm your password</label>
+            <input id="setup-password" type="password" autocomplete="current-password" required>
+            <button type="submit">Set up authenticator app</button>
+        </form>
+        <form id="totp-confirm" hidden>
+            <img id="totp-qr" alt="Authenticator enrollment QR code">
+            <p>Manual setup key <code id="totp-secret"></code></p>
+            <label for="setup-code">Authenticator code</label>
+            <input id="setup-code" inputmode="numeric" autocomplete="one-time-code"
+                   pattern="[0-9]{6}" required>
+            <button type="submit">Confirm authenticator app</button>
+        </form>
 
+        <form id="passkey-start">
+            <label for="passkey-password">Confirm your password</label>
+            <input id="passkey-password" type="password" autocomplete="current-password" required>
+            <button type="submit">Add a passkey</button>
+        </form>
+        <form id="recovery-codes">
+            <label for="recovery-password">Confirm your password</label>
+            <input id="recovery-password" type="password" autocomplete="current-password" required>
+            <button type="submit">Generate new recovery codes</button>
+        </form>
+        <section id="recovery-output" hidden>
+            <h3>Save these one-time codes offline</h3>
+            <p>New codes replace any previously generated codes.</p>
+            <ul id="recovery-list"></ul>
+            <button id="hide-codes" type="button">Hide codes</button>
+        </section>
+        <section id="audit-panel">
+            <h3>Recent security activity</h3>
+            <ul id="audit-list"></ul>
+        </section>
         <button id="logout-button"
                 class="primary"
                 type="button">Sign out</button>
