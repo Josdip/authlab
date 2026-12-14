@@ -56,3 +56,52 @@ class AuthSession(Base):
     expires_at: Mapped[datetime] = mapped_column(
         DateTime
     )
+class TotpCredential(Base):
+    __tablename__ = "totp_credentials"
+
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id"),
+        primary_key=True
+    )
+
+    encrypted_secret: Mapped[str] = mapped_column(
+        String(512)
+    )
+
+    enabled: Mapped[bool] = mapped_column(
+        default=False
+    )
+
+    last_used_step: Mapped[int] = mapped_column(
+        Integer,
+        default=-1
+    )
+
+
+class MfaChallenge(Base):
+    __tablename__ = "mfa_challenges"
+
+    id: Mapped[int] = mapped_column(
+        Integer,
+        primary_key=True
+    )
+
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id"),
+        index=True
+    )
+
+    token_hash: Mapped[str] = mapped_column(
+        String(64),
+        unique=True,
+        index=True
+    )
+
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime
+    )
+
+    attempts: Mapped[int] = mapped_column(
+        Integer,
+        default=0
+    )
