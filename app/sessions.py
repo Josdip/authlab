@@ -41,7 +41,6 @@ def create_session(
     )
 
     db.add(session)
-    db.commit()
 
     return token
 

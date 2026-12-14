@@ -1,11 +1,23 @@
+from datetime import timezone
+
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from app.auth import (
+    LoginRequest, PasswordProof, verify_account, account_session, failure_budget, invalidate_sessions, issue_challenge,
+    read_challenge, sign_in, write_db,
+)
+from app.config import ORIGIN, SECURE_COOKIE
+from app.totp import (
+    decrypt_secret, encrypt_secret, generate_provisioning_uri,
+    generate_qr_code, generate_secret, verify_totp,
+)
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from fastapi import Request, Response
 
 from app.sessions import (
 	COOKIE_NAME,
-	create_session,
-	get_session,
+	utc_now,
 	revoke_session
 )
 from fastapi import FastAPI, Depends, HTTPException
@@ -15,8 +27,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.database import Base, engine, get_db
-from app.models import User
-from app.security import hash_password, verify_password
+from app.models import TotpCredential, User
+from app.security import hash_password
 
 Base.metadata.create_all(bind=engine)
 
@@ -28,7 +40,10 @@ app = FastAPI(
 
 @app.middleware("http")
 async def security_headers(request: Request, call_next):
-    response = await call_next(request)
+    if request.method == "POST" and request.headers.get("origin") not in (None, ORIGIN):
+        response = JSONResponse({"detail": "Origin rejected"}, status_code=403)
+    else:
+        response = await call_next(request)
 
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
@@ -41,6 +56,7 @@ async def security_headers(request: Request, call_next):
             "script-src 'self'; "
             "style-src 'self'; "
             "connect-src 'self'; "
+            "img-src 'self' data:; "
             "object-src 'none'; "
             "base-uri 'none'; "
             "form-action 'self'; "
@@ -48,6 +64,11 @@ async def security_headers(request: Request, call_next):
         )
 
     return response
+
+@app.exception_handler(RequestValidationError)
+async def invalid_input(request, exc):
+    return JSONResponse({"detail": "Invalid input"}, status_code=422)
+
 
 app.mount(
     "/static",
@@ -59,9 +80,6 @@ templates = Jinja2Templates(
     directory="templates"
 )
 
-DUMMY_HASH = hash_password("dummy-password-not-an-account")
-
-
 class RegisterRequest(BaseModel):
     username: str = Field(
         min_length=3,
@@ -70,17 +88,6 @@ class RegisterRequest(BaseModel):
     )
     password: str = Field(
         min_length=15,
-        max_length=128
-    )
-
-
-class LoginRequest(BaseModel):
-    username: str = Field(
-        min_length=1,
-        max_length=50
-    )
-    password: str = Field(
-        min_length=1,
         max_length=128
     )
 
@@ -127,107 +134,103 @@ def register(
     }
 
 
+class TotpCode(BaseModel):
+    code: str = Field(min_length=6, max_length=6)
+
+
+class TotpLogin(TotpCode):
+    challenge: str = Field(min_length=32, max_length=128)
+
+
 @app.post("/login")
-def login(
-    request: LoginRequest,
-    response: Response,
-    db: Session = Depends(get_db)
+def login(request: LoginRequest, response: Response, db: Session = Depends(write_db)):
+    user = verify_account(db, request.username, request.password)
+    credential = db.get(TotpCredential, user.id)
+    if credential and credential.enabled:
+        challenge = issue_challenge(db, user.id)
+        db.commit()
+        return {"mfa_required": "totp", "challenge": challenge}
+    return sign_in(db, response, user, "password")
+
+
+def check_totp(credential: TotpCredential, code: str):
+    now = utc_now().replace(tzinfo=timezone.utc)
+    step = int(now.timestamp()) // 30
+    if step <= credential.last_used_step:
+        return False
+    if not verify_totp(decrypt_secret(credential.encrypted_secret), code, at=now):
+        return False
+    credential.last_used_step = step
+    return True
+
+
+@app.post("/login/totp")
+def finish_totp(payload: TotpLogin, response: Response, db: Session = Depends(write_db)):
+    challenge = read_challenge(db, payload.challenge)
+    budget = failure_budget(db, f"totp:{challenge.user_id}", 10)
+    credential = db.get(TotpCredential, challenge.user_id)
+    if not credential or not credential.enabled or not check_totp(credential, payload.code):
+        challenge.attempts += 1
+        budget.failures += 1
+        db.commit()
+        raise HTTPException(401, "Invalid or previously used code")
+    user = db.get(User, challenge.user_id)
+    db.delete(challenge)
+    return sign_in(db, response, user, "totp")
+
+
+@app.post("/account/totp/start")
+def start_totp(payload: PasswordProof, request: Request, db: Session = Depends(write_db)):
+    _, user = account_session(request, db)
+    verify_account(db, user.username, payload.password)
+    credential = db.get(TotpCredential, user.id)
+    if credential and credential.enabled:
+        raise HTTPException(409, "Authenticator app already enrolled")
+    secret = generate_secret()
+    encrypted = encrypt_secret(secret)
+    if credential:
+        credential.encrypted_secret = encrypted
+    else:
+        db.add(TotpCredential(user_id=user.id, encrypted_secret=encrypted))
+    qr = generate_qr_code(generate_provisioning_uri(user.username, secret))
+    db.commit()
+    return {"secret": secret, "qr": qr}
+
+
+@app.post("/account/totp/confirm")
+def confirm_totp(
+    payload: TotpCode, request: Request, response: Response, db: Session = Depends(write_db),
 ):
-    user = db.scalar(
-        select(User).where(
-            User.username == request.username.lower()
-        )
-    )
+    _, user = account_session(request, db)
+    credential = db.get(TotpCredential, user.id)
+    if not credential or credential.enabled:
+        raise HTTPException(409, "No pending authenticator app enrollment")
+    budget = failure_budget(db, f"totp:{user.id}", 10)
+    if not check_totp(credential, payload.code):
+        budget.failures += 1
+        db.commit()
+        raise HTTPException(401, "Invalid code")
+    credential.enabled = True
+    invalidate_sessions(db, user.id)
+    return sign_in(db, response, user, "totp")
 
-    stored_hash = (
-        user.password_hash if user else DUMMY_HASH
-    )
-
-    valid = verify_password(
-        request.password, stored_hash
-    )
-
-    if not user or not valid:
-        raise HTTPException(
-            status_code=401,
-            detail="Invalid username or password"
-        )
-
-    token = create_session(
-        db,
-        user.id,
-        auth_method="password"
-    )
-
-    response.set_cookie(
-        key=COOKIE_NAME,
-        value=token,
-        httponly=True,
-        secure=False,
-        samesite="strict",
-        max_age=1800,
-        path="/"
-    )
-
-    return {
-        "message": "Login successful",
-        "username": user.username,
-        "auth_method": "password"
-    }
 
 @app.get("/me")
-def current_user(
-    request: Request,
-    db: Session = Depends(get_db)
-):
-    token = request.cookies.get(COOKIE_NAME)
-
-    if not token:
-        raise HTTPException(
-            status_code=401,
-            detail="Authentication required"
-        )
-
-    session = get_session(db, token)
-
-    if not session:
-        raise HTTPException(
-            status_code=401,
-            detail="Invalid or expired session"
-        )
-
-    user = db.get(User, session.user_id)
-
-    if not user:
-        raise HTTPException(
-            status_code=401,
-            detail="Invalid session"
-        )
-
+def current_user(request: Request, db: Session = Depends(get_db)):
+    session, user = account_session(request, db)
+    totp = db.get(TotpCredential, user.id)
     return {
         "username": user.username,
         "auth_method": session.auth_method,
-        "session_expires": session.expires_at
+        "session_expires": session.expires_at,
+        "totp_enabled": bool(totp and totp.enabled),
     }
+
 
 @app.post("/logout")
-def logout(
-    request: Request,
-    response: Response,
-    db: Session = Depends(get_db)
-):
-    token = request.cookies.get(COOKIE_NAME)
-
-    if token:
-        revoke_session(db, token)
-
+def logout(request: Request, response: Response, db: Session = Depends(write_db)):
+    revoke_session(db, request.cookies.get(COOKIE_NAME, ""))
     response.delete_cookie(
-        key=COOKIE_NAME,
-        path="/",
-        httponly=True,
-        samesite="strict"
+        COOKIE_NAME, path="/", httponly=True, secure=SECURE_COOKIE, samesite="strict",
     )
-
-    return {
-        "message": "Logged out successfully"
-    }
+    return {"message": "Logged out successfully"}

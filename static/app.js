@@ -1,3 +1,35 @@
+const totpLogin = document.getElementById("totp-login");
+const totpStart = document.getElementById("totp-start");
+const totpConfirm = document.getElementById("totp-confirm");
+let pendingLogin;
+
+async function post(path, payload) {
+    const response = await fetch(path, {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify(payload),
+    });
+    const data = await response.json();
+    if (!response.ok) {
+        throw new Error(data.detail || "Request failed.");
+    }
+    return data;
+}
+
+function clearTotpSetup() {
+    totpConfirm.hidden = true;
+    totpConfirm.reset();
+    document.getElementById("totp-qr").removeAttribute("src");
+    document.getElementById("totp-secret").textContent = "";
+}
+
+function resetLogin() {
+    pendingLogin = undefined;
+    totpLogin.hidden = true;
+    totpLogin.reset();
+    form.hidden = false;
+}
+
 
 let mode = "login";
 
@@ -15,6 +47,7 @@ const dashboardMessage =
 
 function setMode(newMode) {
     mode = newMode;
+    resetLogin();
 
     loginTab.classList.toggle(
         "active", mode === "login"
@@ -48,6 +81,7 @@ function showMessage(text, success = false) {
 }
 
 function showLogin() {
+    clearTotpSetup();
     dashboard.hidden = true;
     authPanel.hidden = false;
     dashboardMessage.textContent = "";
@@ -83,6 +117,10 @@ async function checkSession() {
             "session-expiry"
         ).textContent = data.session_expires;
 
+        totpStart.hidden = data.totp_enabled;
+        document.getElementById("factor-status").textContent = data.totp_enabled
+            ? "Authenticator app enrolled."
+            : "Add an authenticator app to require a second factor.";
         authPanel.hidden = true;
         dashboard.hidden = false;
 
@@ -133,7 +171,14 @@ form.addEventListener("submit", async (event) => {
             );
         } else {
             passwordInput.value = "";
-            await checkSession();
+            if (data.mfa_required === "totp") {
+                pendingLogin = data.challenge;
+                form.hidden = true;
+                totpLogin.hidden = false;
+                document.getElementById("login-code").focus();
+            } else {
+                await checkSession();
+            }
         }
 
     } catch {
@@ -172,5 +217,52 @@ logoutButton.addEventListener("click", async () => {
         logoutButton.disabled = false;
     }
 });
+
+function bindForm(element, handler, report) {
+    element.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const button = event.submitter;
+        button.disabled = true;
+        try {
+            await handler();
+        } catch (error) {
+            report(error.message);
+        } finally {
+            button.disabled = false;
+        }
+    });
+}
+
+function dashboardError(text) {
+    dashboardMessage.textContent = text;
+    dashboardMessage.className = "error";
+}
+
+bindForm(totpLogin, async () => {
+    await post("/login/totp", {
+        challenge: pendingLogin,
+        code: document.getElementById("login-code").value,
+    });
+    resetLogin();
+    await checkSession();
+}, showMessage);
+
+bindForm(totpStart, async () => {
+    const password = document.getElementById("setup-password");
+    const value = password.value;
+    password.value = "";
+    const data = await post("/account/totp/start", {password: value});
+    document.getElementById("totp-qr").src = data.qr;
+    document.getElementById("totp-secret").textContent = data.secret;
+    dashboardMessage.textContent = "";
+    totpConfirm.hidden = false;
+}, dashboardError);
+
+bindForm(totpConfirm, async () => {
+    await post("/account/totp/confirm", {code: document.getElementById("setup-code").value});
+    clearTotpSetup();
+    dashboardMessage.textContent = "";
+    await checkSession();
+}, dashboardError);
 
 checkSession();

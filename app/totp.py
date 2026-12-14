@@ -1,3 +1,5 @@
+import os
+from functools import lru_cache
 import base64
 import io
 
@@ -9,11 +11,10 @@ import qrcode
 from cryptography.fernet import Fernet
 
 
-KEY_PATH = Path("data/totp.key")
-
-cipher = Fernet(
-    KEY_PATH.read_bytes().strip()
-)
+@lru_cache(maxsize=1)
+def cipher():
+    key = os.environ.get("AUTHLAB_MFA_KEY")
+    return Fernet(key.encode() if key else Path("data/totp.key").read_bytes().strip())
 
 
 def generate_secret() -> str:
@@ -21,13 +22,13 @@ def generate_secret() -> str:
 
 
 def encrypt_secret(secret: str) -> str:
-    return cipher.encrypt(
+    return cipher().encrypt(
         secret.encode()
     ).decode()
 
 
 def decrypt_secret(encrypted: str) -> str:
-    return cipher.decrypt(
+    return cipher().decrypt(
         encrypted.encode()
     ).decode()
 
@@ -56,7 +57,7 @@ def generate_qr_code(uri: str) -> str:
     return "data:image/png;base64," + encoded
 
 
-def verify_totp(secret: str, code: str) -> bool:
+def verify_totp(secret: str, code: str, at=None) -> bool:
     if len(code) != 6:
         return False
 
@@ -65,5 +66,5 @@ def verify_totp(secret: str, code: str) -> bool:
 
     return pyotp.TOTP(secret).verify(
         code,
-        valid_window=0
+        for_time=at, valid_window=0
     )

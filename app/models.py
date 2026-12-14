@@ -105,3 +105,13 @@ class MfaChallenge(Base):
         Integer,
         default=0
     )
+
+
+class FailureBudget(Base):
+    __tablename__ = "failure_budgets"
+
+    scope: Mapped[str] = mapped_column(String(80), primary_key=True)
+    failures: Mapped[int] = mapped_column(Integer, default=0)
+    expires_at: Mapped[datetime] = mapped_column(DateTime, index=True)
+
+

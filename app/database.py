@@ -1,7 +1,11 @@
+import os
+from pathlib import Path
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker, DeclarativeBase
 
-DATABASE_URL = "sqlite:///./data/authlab.db"
+database_path = Path(os.environ.get("AUTHLAB_DB_PATH", "data/authlab.db"))
+database_path.parent.mkdir(parents=True, exist_ok=True)
+DATABASE_URL = f"sqlite:///{database_path}"
 
 engine = create_engine(
     DATABASE_URL,
