@@ -114,5 +114,3 @@ def verify_account(db: Session, username: str, password: str):
         db.commit()
         raise HTTPException(401, "Invalid username or password")
     return user
-
-

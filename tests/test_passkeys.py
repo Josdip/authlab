@@ -216,3 +216,32 @@ def test_audit_is_scoped_to_current_account(client):
     assert client.post("/login", json=another).status_code == 200
     events = client.get("/account/audit").json()["events"]
     assert [event["event"] for event in events] == ["signin.password"]
+
+
+def test_passkey_enrollment_retires_pending_totp_sign_in(client, monkeypatch):
+    from datetime import datetime, timezone
+
+    import pyotp
+
+    now = datetime(2026, 1, 1, 12, tzinfo=timezone.utc)
+    monkeypatch.setattr("app.main.utc_now", lambda: now.replace(tzinfo=None))
+    register_and_login(client)
+    setup = client.post("/account/totp/start", json={"password": ACCOUNT["password"]})
+    assert setup.status_code == 200
+    totp = pyotp.TOTP(setup.json()["secret"])
+    assert client.post(
+        "/account/totp/confirm", json={"code": totp.at(now.timestamp())},
+    ).status_code == 200
+    pending_totp = client.post("/login", json=ACCOUNT).json()
+    assert pending_totp["mfa_required"] == "totp"
+
+    authenticator = TestAuthenticator()
+    enroll(client, authenticator)
+    client.cookies.clear()
+    now += timedelta(seconds=30)
+    assert client.post("/login/totp", json={
+        "challenge": pending_totp["challenge"], "code": totp.at(now.timestamp()),
+    }).status_code == 401
+    assert client.get("/me").status_code == 401
+    ceremony = begin_assertion(client)
+    assert client.post("/login/passkey", json=authenticator.response(ceremony)).status_code == 200
